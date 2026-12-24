@@ -11,8 +11,9 @@ const leaveHooks = new Map();
 let aiApi = null;
 let current = 0;
 
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 function esc(s) {
-  return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  return String(s).replace(/[&<>"]/g, (c) => ESC_MAP[c]);
 }
 
 /* ---------------- 视觉区 ---------------- */
