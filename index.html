@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>四渡赤水 · 互动数字绘本</title>
+<meta name="description" content="六页横版数字绘本：翻页、看四次渡河的方向示意、向在浏览器本地运行的 AI 追问。">
+<link rel="stylesheet" href="css/book.css">
+</head>
+<body>
+
+<a class="skip" href="#book">跳到绘本正文</a>
+
+<header class="masthead">
+  <div class="masthead__brand">
+    <span class="masthead__seal" aria-hidden="true">渡</span>
+    <div class="masthead__text">
+      <p class="masthead__kicker">互动数字绘本 · 六页</p>
+      <h1 class="masthead__title">四渡赤水：为什么要四次渡过同一条河？</h1>
+    </div>
+  </div>
+  <div class="masthead__aside">
+    <p class="ai-chip" id="ai-chip" data-state="off">AI 讲解未启动</p>
+    <p class="masthead__note">页面内方向图为示意，不是精确地理图。</p>
+  </div>
+</header>
+
+<main class="book" id="book">
+  <noscript>
+    <p class="noscript">这个绘本需要启用 JavaScript，才能翻页、播放路线动画和使用 AI 讲解。</p>
+  </noscript>
+</main>
+
+<footer class="footer">
+  <p>← → 键翻页 · 每页有一个核心互动 · AI 讲解在你的浏览器本地运行</p>
+</footer>
+
+<script src="js/data/images.js"></script>
+<script type="module" src="js/book.js"></script>
+</body>
+</html>
