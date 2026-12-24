@@ -1,0 +1,3 @@
+/* 补齐时间轴连线伪元素的内容声明（与本地版本一致） */
+.tl-item.is-shown + .tl-item.is-shown::before,
+.tl-item::after{content:""}
