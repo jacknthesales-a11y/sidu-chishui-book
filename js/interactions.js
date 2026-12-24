@@ -1,420 +1,744 @@
-/* 六个核心互动：只呈现“方向与顺序”，不设置改变历史的选择题。 */
+/* v1.02 · 六个可探索的互动：只用 SVG 路径、CSS 与原生 JS。
+   不加载模型、不调用任何外部接口；每一步都由读者自己点出来。 */
 
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+import { IMG, CELL } from './assets.js';
 
-function $(root, sel) {
-  return root.querySelector(sel);
+const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+const reduce = () => mq.matches;
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const setHidden = (el, hide) => {
+  if (el) el.hidden = hide;
+};
+const setText = (el, text) => {
+  if (el) el.textContent = text;
+};
+
+/* 所有播放器登记在这里：翻页时统一停下，避免旧页面的动画继续跑 */
+const live = new Set();
+export function stopAll() {
+  live.forEach((d) => d.pause());
 }
 
-function setOn(root, id, cls = 'is-on') {
-  const el = root.querySelector('#' + id);
-  if (el) el.classList.add(cls);
+/* 一条路线的播放器：沿线画出来 + 红旗沿线移动 + 过河时一次水波。
+   可暂停、可继续，可恢复到本页初始状态。 */
+class Draw {
+  constructor(path, { flag = null, ripple = null, ms = 1600, onDone = null } = {}) {
+    live.add(this);
+    this.path = path;
+    this.flag = flag;
+    this.ripple = ripple;
+    this.ms = ms;
+    this.onDone = onDone;
+    this.t = 0;
+    this.raf = 0;
+    this.on = false;
+    this.waved = false;
+    this.L = 0;
+  }
+  prep() {
+    this.L = this.path.getTotalLength();
+    this.path.style.strokeDasharray = `${this.L} ${this.L}`;
+    this.path.style.strokeDashoffset = `${this.L}`;
+    this.path.classList.add('is-live');
+    if (this.flag) {
+      this.flag.classList.add('is-on');
+      this.place(0);
+    }
+  }
+  place(t) {
+    if (!this.flag) return;
+    const pt = this.path.getPointAtLength(this.L * t);
+    this.flag.setAttribute('transform', `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);
+  }
+  wave() {
+    if (!this.ripple) return;
+    this.ripple.classList.add('is-on');
+    window.setTimeout(() => this.ripple.classList.remove('is-on'), 1300);
+  }
+  paint() {
+    this.path.style.strokeDashoffset = `${this.L * (1 - this.t)}`;
+    this.place(this.t);
+    if (!this.waved && this.t >= 0.44) {
+      this.waved = true;
+      this.wave();
+    }
+  }
+  go() {
+    this.on = true;
+    this.t0 = performance.now() - this.t * this.ms;
+    const step = (now) => {
+      if (!this.on) return;
+      this.t = Math.min(1, (now - this.t0) / this.ms);
+      this.paint();
+      if (this.t < 1) this.raf = requestAnimationFrame(step);
+      else this.done();
+    };
+    this.raf = requestAnimationFrame(step);
+  }
+  start() {
+    this.prep();
+    this.t = 0;
+    if (reduce()) {
+      this.t = 0.999;
+      this.paint();
+      this.done();
+      return;
+    }
+    this.go();
+  }
+  resume() {
+    if (this.on || this.t >= 1) return;
+    if (reduce()) {
+      this.t = 0.999;
+      this.paint();
+      this.done();
+      return;
+    }
+    this.go();
+  }
+  pause() {
+    if (!this.on) return false;
+    this.on = false;
+    cancelAnimationFrame(this.raf);
+    return true;
+  }
+  done() {
+    this.on = false;
+    cancelAnimationFrame(this.raf);
+    this.t = 1;
+    this.path.style.strokeDashoffset = '0';
+    this.place(1);
+    if (!this.waved) {
+      this.waved = true;
+      this.wave();
+    }
+    this.path.classList.remove('is-drawing');
+    this.path.classList.add('is-done');
+    if (this.onDone) this.onDone();
+  }
+  reset() {
+    this.on = false;
+    cancelAnimationFrame(this.raf);
+    this.t = 0;
+    this.waved = false;
+    this.path.classList.remove('is-live', 'is-drawing', 'is-done');
+    this.path.style.strokeDasharray = '';
+    this.path.style.strokeDashoffset = '';
+    if (this.flag) this.flag.classList.remove('is-on');
+    if (this.ripple) this.ripple.classList.remove('is-on');
+  }
 }
 
-function clearOn(root, ids, cls = 'is-on') {
-  ids.forEach((id) => {
-    const el = root.querySelector('#' + id);
-    if (el) el.classList.remove(cls);
+/* 键盘点击：把 g 元素做成像按钮一样可用 */
+function clickable(el, fn) {
+  if (!el) return;
+  el.addEventListener('click', fn);
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+      e.preventDefault();
+      fn(e);
+    }
   });
 }
 
-/* 简单的时间轴：可暂停、可继续、可重播 */
-class Runner {
-  constructor(steps, onDone) {
-    this.steps = steps;
-    this.onDone = onDone;
-    this.i = 0;
-    this.timer = null;
-    this.running = false;
-  }
-  start() {
-    this.stop();
-    this.i = 0;
-    this.running = true;
-    this.tick();
-  }
-  tick() {
-    if (!this.running) return;
-    if (this.i >= this.steps.length) {
-      this.running = false;
-      if (this.onDone) this.onDone();
-      return;
-    }
-    const idx = this.i;
-    const step = this.steps[idx];
-    const wait = reduceMotion ? 40 : step.delay;
-    this.timer = setTimeout(() => {
-      if (!this.running) return;
-      step.run();
-      this.i = idx + 1;
-      this.tick();
-    }, wait);
-  }
-  pause() {
-    this.running = false;
-    clearTimeout(this.timer);
-  }
-  resume() {
-    if (this.running) return;
-    this.running = true;
-    this.tick();
-  }
-  stop() {
-    this.running = false;
-    clearTimeout(this.timer);
-  }
+/* 信息纸签：点节点展开，再点或点空白收起 */
+function makeTag(pageEl, svg) {
+  const wrap = $('.diagram-wrap', pageEl);
+  if (!wrap) return null;
+  const tag = document.createElement('div');
+  tag.className = 'tag';
+  tag.hidden = true;
+  const [tcx, tcy, tcw, tch] = CELL.tagRed;
+  tag.innerHTML =
+    `<svg class="tag__bg" viewBox="${tcx} ${tcy} ${tcw} ${tch}" preserveAspectRatio="none" aria-hidden="true">` +
+    `<image href="${IMG.sheet}" x="0" y="0" width="1536" height="1024"></image></svg>` +
+    '<p class="tag__text"></p><button class="tag__close" type="button" aria-label="关闭这条说明">×</button>';
+  wrap.appendChild(tag);
+
+  const close = () => {
+    tag.hidden = true;
+    tag.classList.remove('is-in');
+  };
+  const closeBtn = $('.tag__close', tag);
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  wrap.addEventListener('click', (e) => {
+    if (!e.target.closest('.tag') && !e.target.closest('[data-node]')) close();
+  });
+
+  return {
+    open(anchorEl, text) {
+      const tr = anchorEl.getAttribute('transform') || '';
+      const m = /translate\(([-\d.]+)[ ,]([-\d.]+)\)/.exec(tr);
+      if (!m || !svg || !svg.getScreenCTM) return;
+      /* 用节点的画布坐标换算到屏幕，再折成相对容器百分比：任何 viewBox 比例都对得上 */
+      const pt = svg.createSVGPoint();
+      pt.x = Number(m[1]);
+      pt.y = Number(m[2]);
+      const onScreen = pt.matrixTransform(svg.getScreenCTM());
+      const box = wrap.getBoundingClientRect();
+      tag.style.left = `${((onScreen.x - box.left) / box.width) * 100}%`;
+      tag.style.top = `${((onScreen.y - box.top) / box.height) * 100}%`;
+      setText($('.tag__text', tag), text);
+      tag.hidden = false;
+      tag.classList.add('is-in');
+    },
+    close,
+  };
+}
+
+function svgOf(pageEl) {
+  return $('.diagram', pageEl);
+}
+
+function routeOf(svg, p, n) {
+  return svg ? $(`#${p}-route-${n}`, svg) : null;
 }
 
 export const interactions = {
-  /* ---------------- 第 1 页 ---------------- */
+  /* ---------------- 第 1 页：四次方向 ---------------- */
   sequence: {
     markup: () => `
-      <p class="interaction__label">核心互动</p>
-      <button class="btn" data-act="observe" type="button">开始观察</button>
-      <p class="interaction__note" data-note>点击后出现独立的方向小图，四次渡河箭头依次出现。</p>`,
+      <p class="interaction__label">核心互动 · 两次向西，两次向东</p>
+      <p class="step-note" data-note>点地图上的编号 ① — ④，看清每一次是向东还是向西。</p>
+      <p class="step-text" data-summary hidden>一渡向西、二渡向东、三渡向西、四渡向东。</p>
+      <div class="controls">
+        <button class="btn btn--small" type="button" data-act="enter">进入这一页</button>
+        <button class="btn btn--small btn--quiet" type="button" data-act="reset" hidden>重新看一次</button>
+      </div>`,
     bind(pageEl, ctx) {
-      const btn = $(pageEl, '[data-act="observe"]');
-      const note = $(pageEl, '[data-note]');
-      const visual = $(pageEl, '.page__visual');
-      const inset = $(pageEl, '[data-inset]');
-      const close = $(pageEl, '[data-close-inset]');
-      const svg = $(pageEl, '[data-inset] .diagram');
-      const ids = ['p1-c1', 'p1-c2', 'p1-c3', 'p1-c4'];
-
-      const reset = () => {
-        clearOn(svg, ids);
-        note.textContent = '点击后出现独立的方向小图，四次渡河箭头依次出现。';
-        note.classList.remove('is-done');
+      const svg = svgOf(pageEl);
+      const note = $('[data-note]', pageEl);
+      const summary = $('[data-summary]', pageEl);
+      const resetBtn = $('[data-act="reset"]', pageEl);
+      const lit = new Set();
+      const words = {
+        1: '一渡向西：先摆脱眼前的不利局面。',
+        2: '二渡向东：回师黔北，抓住对手部署里的空隙。',
+        3: '三渡向西：进入川南，把对手的注意力牵到西面。',
+        4: '四渡向东：抓住调动中的时间差，再次折返。',
       };
 
-      const runner = new Runner(
-        ids.map((id) => ({ delay: 900, run: () => setOn(svg, id) })),
-        () => {
-          note.textContent = '除了红军的路线，还要看看周围的敌情。';
-          note.classList.add('is-done');
-          btn.textContent = '再看一次';
-        }
-      );
+      function pick(n) {
+        if (!n || lit.has(n)) return;
+        lit.add(n);
+        const r = $(`#p1-route-${n}`, svg);
+        if (r) r.classList.add('is-lit');
+        const b = $(`#p1-badge-${n}`, svg);
+        if (b) b.classList.add('is-lit');
+        setText(note, words[n]);
+        setHidden(summary, lit.size < 4);
+        setHidden(resetBtn, false);
+      }
 
-      btn.addEventListener('click', () => {
-        reset();
-        inset.hidden = false;
-        inset.classList.remove('is-in');
-        // 触发重排，保证动画重放
-        void inset.offsetWidth;
-        inset.classList.add('is-in');
-        visual.classList.add('is-observing');
-        if (reduceMotion) {
-          ids.forEach((id) => setOn(svg, id));
-          note.textContent = '除了红军的路线，还要看看周围的敌情。';
-          note.classList.add('is-done');
-          btn.textContent = '再看一次';
-          return;
-        }
-        runner.start();
+      $$('[data-cross]', svg).forEach((badge, i) => {
+        clickable(badge, () => pick(Number(badge.dataset.cross)));
+        badge.addEventListener('mouseenter', () => badge.classList.add('is-hover'));
+        badge.addEventListener('mouseleave', () => badge.classList.remove('is-hover'));
+        if (i === 0) badge.setAttribute('aria-describedby', 'p1-first');
       });
 
-      close.addEventListener('click', () => {
-        runner.stop();
-        inset.hidden = true;
-        visual.classList.remove('is-observing');
-      });
-
-      ctx.onPageLeave(() => {
-        runner.stop();
+      clickable($('[data-act="enter"]', pageEl), () => ctx.goto && ctx.goto(1));
+      clickable(resetBtn, () => {
+        lit.clear();
+        $$('.route--peek', svg).forEach((r) => r.classList.remove('is-lit'));
+        $$('[data-cross]', svg).forEach((b) => b.classList.remove('is-lit'));
+        setHidden(summary, true);
+        setHidden(resetBtn, true);
+        setText(note, '点地图上的编号 ① — ④，看清每一次是向东还是向西。');
       });
     },
   },
 
-  /* ---------------- 第 2 页 ---------------- */
+  /* ---------------- 第 2 页：计划为什么变了 ---------------- */
   'plan-toggle': {
     markup: () => `
-      <p class="interaction__label">核心互动 · 两个方案，一个结果</p>
-      <div class="seg" role="group" aria-label="切换原先计划与情况变化后的行动">
-        <button class="seg__btn is-on" data-plan="before" type="button">原先计划</button>
-        <button class="seg__btn" data-plan="after" type="button">情况变化后</button>
+      <p class="interaction__label">核心互动 · 计划为什么变了</p>
+      <div class="seg" role="group" aria-label="切换原先计划与敌情变化后的行动">
+        <button class="seg__btn is-on" data-plan="before" type="button" aria-pressed="true">原先计划</button>
+        <button class="seg__btn" data-plan="after" type="button" aria-pressed="false">敌情变化后</button>
       </div>
-      <p class="interaction__note" data-plan-note>计划：北渡长江，寻找新的发展空间。</p>`,
+      <p class="step-note" data-note>计划：北渡长江，寻找新的发展空间。</p>
+      <div class="controls">
+        <button class="btn btn--small btn--quiet" type="button" data-act="pause" hidden>暂停</button>
+        <button class="btn btn--small btn--quiet" type="button" data-act="reset" hidden>重新播放</button>
+      </div>`,
     bind(pageEl) {
-      const svg = $(pageEl, '.diagram');
-      const note = $(pageEl, '[data-plan-note]');
-      const btns = Array.from(pageEl.querySelectorAll('[data-plan]'));
+      const svg = svgOf(pageEl);
+      const note = $('[data-note]', pageEl);
+      const btns = $$('[data-plan]', pageEl);
+      const plan = $('#p2-plan', svg);
+      const blue = $('#p2-blue', svg);
+      const pauseBtn = $('[data-act="pause"]', pageEl);
+      const resetBtn = $('[data-act="reset"]', pageEl);
+      const endEl = $('#p2-end', svg);
 
-      const show = (which) => {
-        btns.forEach((b) => b.classList.toggle('is-on', b.dataset.plan === which));
-        if (which === 'before') {
-          svg.querySelector('#p2-plan').classList.add('is-on');
-          svg.querySelector('#p2-plan').classList.remove('is-dim');
-          clearOn(svg, ['p2-c1']);
-          ['p2-b1', 'p2-b2', 'p2-b3', 'p2-b4'].forEach((id) => setOn(svg, id));
-          note.textContent = '计划：北渡长江，寻找新的发展空间。但敌军正在靠拢。';
+      const draw = new Draw(routeOf(svg, 'p2', 1), {
+        flag: $('#p2-flag', svg),
+        ripple: $('#p2-ripple', svg),
+        ms: 2000,
+        onDone: () => {
+          setHidden(pauseBtn, true);
+          pauseBtn.textContent = '暂停';
+          if (endEl) endEl.classList.add('is-ready');
+          setHidden(resetBtn, false);
+        },
+      });
+
+      function before() {
+        draw.reset();
+        if (endEl) endEl.classList.remove('is-ready');
+        blue.classList.remove('is-shown');
+        plan.classList.remove('is-dim');
+        plan.classList.add('is-on');
+        setHidden(pauseBtn, true);
+        setHidden(resetBtn, true);
+        setText(note, '计划：北渡长江，寻找新的发展空间。但敌军正在靠拢。');
+      }
+
+      function after() {
+        draw.reset();
+        if (endEl) endEl.classList.remove('is-ready');
+        plan.classList.remove('is-on');
+        plan.classList.add('is-dim');
+        blue.classList.add('is-shown');
+        setText(note, '土城一战敌情更复杂，增援还在赶来。红军撤出战斗，第一次渡过赤水河，先争取机动空间。');
+        setHidden(pauseBtn, reduce());
+        setHidden(resetBtn, false);
+        draw.start();
+        if (reduce()) setHidden(pauseBtn, true);
+      }
+
+      btns.forEach((b) =>
+        clickable(b, () => {
+          const which = b.dataset.plan;
+          btns.forEach((x) => {
+            const on = x === b;
+            x.classList.toggle('is-on', on);
+            x.setAttribute('aria-pressed', String(on));
+          });
+          if (which === 'before') before();
+          else after();
+        })
+      );
+
+      clickable(pauseBtn, () => {
+        if (draw.on) {
+          draw.pause();
+          pauseBtn.textContent = '继续';
         } else {
-          svg.querySelector('#p2-plan').classList.add('is-dim');
-          ['p2-b1', 'p2-b2', 'p2-b3', 'p2-b4'].forEach((id) => setOn(svg, id));
-          setOn(svg, 'p2-c1');
-          note.textContent = '土城一战敌情更复杂，增援还在赶来。红军撤出战斗，西渡赤水河，先争取机动空间。';
+          draw.resume();
+          pauseBtn.textContent = '暂停';
         }
-        note.classList.toggle('is-done', which === 'after');
-      };
+      });
 
-      btns.forEach((b) => b.addEventListener('click', () => show(b.dataset.plan)));
-      show('before');
+      clickable(resetBtn, () => after());
+
+      before();
     },
   },
 
-  /* ---------------- 第 3 页 ---------------- */
+  /* ---------------- 第 3 页：找到那个空隙 ---------------- */
   chance: {
     markup: () => `
       <p class="interaction__label">核心互动 · 找到那个空隙</p>
-      <p class="chance" data-chance>黔北相对空虚</p>
-      <div>
-        <button class="btn" data-act="find" type="button">发现机会</button>
+      <p class="chance" data-chance hidden>黔北相对空虚</p>
+      <div class="steps">
+        <button class="btn btn--small" type="button" data-act="find">寻找机会</button>
+        <button class="btn btn--small" type="button" data-act="back" hidden>回师黔北</button>
       </div>
-      <div class="events" data-events>
-        <div class="event" data-ev="1"><span class="event__name">娄山关</span><span class="event__desc">攻占娄山关</span></div>
-        <div class="event" data-ev="2"><span class="event__name">遵义</span><span class="event__desc">再占遵义</span></div>
+      <div class="events" data-events hidden>
+        <button class="event" type="button" data-ev="1">
+          <span class="event__name">娄山关</span><span class="event__desc">攻占娄山关</span>
+          <span class="event__more" hidden>先夺关口，为再占遵义打开通道。</span>
+        </button>
+        <button class="event" type="button" data-ev="2">
+          <span class="event__name">遵义</span><span class="event__desc">再占遵义</span>
+          <span class="event__more" hidden>回到黔北，重新取得行动的主动权。</span>
+        </button>
       </div>
-      <p class="interaction__note" data-note>先看到文字卡，再看东渡箭头，最后出现两张事件卡。</p>`,
+      <p class="step-note" data-note>先看清敌情留下的空隙，再决定往哪儿走。</p>
+      <div class="controls">
+        <button class="btn btn--small btn--quiet" type="button" data-act="pause" hidden>暂停</button>
+        <button class="btn btn--small btn--quiet" type="button" data-act="reset" hidden>重新播放</button>
+      </div>`,
     bind(pageEl) {
-      const svg = $(pageEl, '.diagram');
-      const btn = $(pageEl, '[data-act="find"]');
-      const chance = $(pageEl, '[data-chance]');
-      const events = Array.from(pageEl.querySelectorAll('[data-ev]'));
-      const note = $(pageEl, '[data-note]');
+      const svg = svgOf(pageEl);
+      const chance = $('[data-chance]', pageEl);
+      const findBtn = $('[data-act="find"]', pageEl);
+      const backBtn = $('[data-act="back"]', pageEl);
+      const note = $('[data-note]', pageEl);
+      const events = $('[data-events]', pageEl);
+      const pauseBtn = $('[data-act="pause"]', pageEl);
+      const resetBtn = $('[data-act="reset"]', pageEl);
+      const blue = $('#p3-blue', svg);
+      const endEl = $('#p3-end', svg);
 
-      const reset = () => {
-        chance.classList.remove('is-lit');
-        events.forEach((e) => e.classList.remove('is-shown'));
-        clearOn(svg, ['p3-c2']);
-        ['p3-b1', 'p3-b2', 'p3-b3'].forEach((id) => setOn(svg, id));
-        note.textContent = '先看到文字卡，再看东渡箭头，最后出现两张事件卡。';
-        note.classList.remove('is-done');
-      };
-
-      const runner = new Runner(
-        [
-          { delay: 120, run: () => chance.classList.add('is-lit') },
-          { delay: 900, run: () => setOn(svg, 'p3-c2') },
-          { delay: 1500, run: () => events[0].classList.add('is-shown') },
-          { delay: 420, run: () => events[1].classList.add('is-shown') },
-        ],
-        () => {
-          note.textContent = '敌军主力向西移动，黔北空虚；红军回师东渡，抓住的就是这个空隙。';
+      const draw = new Draw(routeOf(svg, 'p3', 2), {
+        flag: $('#p3-flag', svg),
+        ripple: $('#p3-ripple', svg),
+        ms: 2000,
+        onDone: () => {
+          setHidden(pauseBtn, true);
+          if (endEl) endEl.classList.add('is-ready');
+          setHidden(events, false);
+          $$('.event', pageEl).forEach((card, i) => {
+            if (reduce()) card.classList.add('is-shown');
+            else window.setTimeout(() => card.classList.add('is-shown'), 120 + i * 160);
+          });
+          setText(note, '渡河之后，娄山关与遵义先后被拿下。回头路，走成了新的机会。');
           note.classList.add('is-done');
-          btn.textContent = '再看一次';
-        }
-      );
-
-      btn.addEventListener('click', () => {
-        reset();
-        if (reduceMotion) {
-          chance.classList.add('is-lit');
-          setOn(svg, 'p3-c2');
-          events.forEach((e) => e.classList.add('is-shown'));
-          note.textContent = '敌军主力向西移动，黔北空虚；红军回师东渡，抓住的就是这个空隙。';
-          note.classList.add('is-done');
-          return;
-        }
-        runner.start();
+        },
       });
 
-      reset();
+      clickable(findBtn, () => {
+        chance.hidden = false;
+        chance.classList.add('is-lit');
+        blue.classList.add('is-shown');
+        setText(note, '敌军主力向西移动，黔北相对空虚——这就是那个空隙。');
+        setHidden(backBtn, false);
+        findBtn.disabled = true;
+        setHidden(resetBtn, false);
+      });
+
+      clickable(backBtn, () => {
+        backBtn.disabled = true;
+        setHidden(pauseBtn, reduce());
+        setText(note, '红军突然回师，第二次渡过赤水河，重返贵州。');
+        draw.start();
+        if (reduce()) setHidden(pauseBtn, true);
+      });
+
+      clickable(pauseBtn, () => {
+        if (draw.on) {
+          draw.pause();
+          pauseBtn.textContent = '继续';
+        } else {
+          draw.resume();
+          pauseBtn.textContent = '暂停';
+        }
+      });
+
+      clickable(resetBtn, () => {
+        draw.reset();
+        chance.classList.remove('is-lit');
+        chance.hidden = true;
+        blue.classList.remove('is-shown');
+        events.hidden = true;
+        if (endEl) endEl.classList.remove('is-ready');
+        $$('.event', pageEl).forEach((c) => c.classList.remove('is-shown'));
+        $$('.event__more', pageEl).forEach((m) => (m.hidden = true));
+        findBtn.disabled = false;
+        backBtn.disabled = false;
+        setHidden(backBtn, true);
+        setHidden(pauseBtn, true);
+        setHidden(resetBtn, true);
+        note.classList.remove('is-done');
+        setText(note, '先看清敌情留下的空隙，再决定往哪儿走。');
+      });
+
+      $$('.event', pageEl).forEach((card) =>
+        clickable(card, () => {
+          const more = $('.event__more', card);
+          if (more) more.hidden = !more.hidden;
+          card.classList.toggle('is-open');
+        })
+      );
     },
   },
 
-  /* ---------------- 第 4 页 ---------------- */
+  /* ---------------- 第 4 页：红军先动，敌军跟随 ---------------- */
   'both-move': {
     markup: () => `
-      <p class="interaction__label">核心互动 · 双方各走一步</p>
-      <div class="ask__actions">
-        <button class="btn" data-act="play" type="button">观察双方移动</button>
-        <button class="btn btn--quiet" data-act="pause" type="button" disabled>暂停</button>
-        <button class="btn btn--quiet" data-act="replay" type="button" disabled>重播</button>
+      <p class="interaction__label">核心互动 · 红军先动，敌军跟随</p>
+      <p class="step-note" data-note>点击地图上的红军起点，看这一次怎样渡河。</p>
+      <div class="steps">
+        <button class="btn btn--small" type="button" data-act="blue" hidden>看看敌军如何移动</button>
+        <button class="btn btn--small" type="button" data-act="change" hidden>发生了什么变化？</button>
       </div>
-      <p class="interaction__note" data-note>先看红军机动，再看敌军怎样跟着调整。</p>`,
+      <p class="step-text" data-step hidden></p>
+      <div class="controls">
+        <button class="btn btn--small btn--quiet" type="button" data-act="pause" hidden>暂停</button>
+        <button class="btn btn--small btn--quiet" type="button" data-act="reset" hidden>重新播放</button>
+      </div>`,
     bind(pageEl) {
-      const svg = $(pageEl, '.diagram');
-      const play = $(pageEl, '[data-act="play"]');
-      const pause = $(pageEl, '[data-act="pause"]');
-      const replay = $(pageEl, '[data-act="replay"]');
-      const note = $(pageEl, '[data-note]');
+      const svg = svgOf(pageEl);
+      const note = $('[data-note]', pageEl);
+      const stepText = $('[data-step]', pageEl);
+      const blueBtn = $('[data-act="blue"]', pageEl);
+      const changeBtn = $('[data-act="change"]', pageEl);
+      const pauseBtn = $('[data-act="pause"]', pageEl);
+      const resetBtn = $('[data-act="reset"]', pageEl);
+      const startEl = $('#p4-start', svg);
+      const endEl = $('#p4-end', svg);
+      const zone = $('#p4-zone', svg);
+      const blue = $('#p4-blue', svg);
+      const bms = [1, 2, 3].map((i) => $(`#p4-bm${i}`, svg));
+      const trails = [1, 2, 3].map((i) => $(`#p4-t${i}`, svg));
+      const HOME = [[1300, 240], [1345, 458], [1292, 676]];
+      const AWAY = [[700, 300], [772, 566], [700, 690]];
+      const tag = makeTag(pageEl, svg);
 
-      const redIds = ['p4-c3'];
-      const blueAll = ['p4-b1', 'p4-b2', 'p4-b3', 'p4-b4', 'p4-b5', 'p4-b6'];
+      const draw = new Draw(routeOf(svg, 'p4', 3), {
+        flag: $('#p4-flag', svg),
+        ripple: $('#p4-ripple', svg),
+        ms: 2400,
+        onDone: () => {
+          setHidden(pauseBtn, true);
+          endEl.classList.add('is-ready');
+          setHidden(stepText, false);
+          setText(stepText, '红军第三次渡过赤水河，进入川南。');
+          setHidden(blueBtn, false);
+        },
+      });
 
-      const reset = () => {
-        clearOn(svg, [...redIds, ...blueAll]);
-        ['p4-b1', 'p4-b2', 'p4-b3'].forEach((id) => {
-          const el = svg.querySelector('#' + id);
-          if (el) el.classList.remove('is-dim');
+      function resetAll() {
+        draw.reset();
+        endEl.classList.remove('is-ready');
+        zone.classList.remove('is-on');
+        blue.classList.remove('is-shown');
+        bms.forEach((m, i) => {
+          if (!m) return;
+          m.style.transform = `translate(${HOME[i][0]}px,${HOME[i][1]}px)`;
         });
-        note.textContent = '先看红军机动，再看敌军怎样跟着调整。';
-        note.classList.remove('is-done');
-        pause.disabled = true;
-        pause.textContent = '暂停';
-      };
+        trails.forEach((t) => t && t.classList.remove('is-on'));
+        tag && tag.close();
+        setHidden(blueBtn, true);
+        setHidden(changeBtn, true);
+        setHidden(stepText, true);
+        setHidden(pauseBtn, true);
+        setHidden(resetBtn, true);
+        pauseBtn.textContent = '暂停';
+        setText(note, '点击地图上的红军起点，看这一次怎样渡河。');
+      }
 
-      const runner = new Runner(
-        [
-          { delay: 60, run: () => {
-              ['p4-b1', 'p4-b2', 'p4-b3'].forEach((id) => setOn(svg, id));
-              note.textContent = '敌军的包围正在靠拢。';
-            } },
-          { delay: 1100, run: () => {
-              setOn(svg, 'p4-c3');
-              note.textContent = '红军第三次西渡赤水河，进入川南，并摆出准备北渡长江的姿态。';
-            } },
-          { delay: 1700, run: () => {
-              ['p4-b1', 'p4-b2', 'p4-b3'].forEach((id) => {
-                const el = svg.querySelector('#' + id);
-                if (el) el.classList.add('is-dim');
-              });
-              ['p4-b4', 'p4-b5'].forEach((id) => setOn(svg, id));
-              note.textContent = '敌军向赤水河以西调整部署（第一步）。';
-            } },
-          { delay: 1200, run: () => {
-              setOn(svg, 'p4-b6');
-              note.textContent = '继续向西集中（第二步）。原来的包围态势开始改变。';
-            } },
-        ],
-        () => {
-          note.classList.add('is-done');
-          pause.disabled = true;
-          pause.textContent = '暂停';
-          play.textContent = '再看一次';
-        }
-      );
-
-      play.addEventListener('click', () => {
-        reset();
-        pause.disabled = false;
-        replay.disabled = false;
-        if (reduceMotion) {
-          ['p4-b1', 'p4-b2', 'p4-b3', 'p4-c3', 'p4-b4', 'p4-b5', 'p4-b6'].forEach((id) => setOn(svg, id));
-          note.textContent = '红军西渡，敌军跟着向西集中。原来的包围态势开始改变。';
-          note.classList.add('is-done');
-          pause.disabled = true;
-          return;
-        }
-        runner.start();
+      clickable(startEl, () => {
+        if (draw.on || draw.t > 0) return;
+        setHidden(pauseBtn, reduce());
+        setHidden(resetBtn, false);
+        setText(note, '红军向西渡过赤水河，进入川南。');
+        draw.start();
+        if (reduce()) setHidden(pauseBtn, true);
       });
 
-      pause.addEventListener('click', () => {
-        if (pause.textContent === '暂停') {
-          runner.pause();
-          pause.textContent = '继续';
-          note.textContent = '已暂停。';
+      clickable(endEl, () => {
+        if (!endEl.classList.contains('is-ready')) return;
+        tag.open(endEl, '进入川南，并摆出准备北渡长江的姿态——目的是把对手的注意力牵到西面。');
+      });
+
+      clickable(blueBtn, () => {
+        blueBtn.disabled = true;
+        setHidden(blueBtn, true);
+        blue.classList.add('is-shown');
+        trails.forEach((t) => t && t.classList.add('is-on'));
+        bms.forEach((m, i) => {
+          if (m) window.setTimeout(() => (m.style.transform = `translate(${AWAY[i][0]}px,${AWAY[i][1]}px)`), i * 160);
+        });
+        setText(stepText, '敌军随之调整部署，向赤水河以西集中。');
+        setText(note, '这一次，是敌军跟着红军的动作在移动。');
+        window.setTimeout(() => setHidden(changeBtn, false), reduce() ? 0 : 1200);
+      });
+
+      clickable(changeBtn, () => {
+        changeBtn.disabled = true;
+        zone.classList.add('is-on');
+        setText(stepText, '双方的位置发生变化，原来的包围态势也开始改变。');
+        setText(note, '包围圈被拉向西面，红军获得转身的余地。');
+      });
+
+      clickable(pauseBtn, () => {
+        if (draw.on) {
+          draw.pause();
+          pauseBtn.textContent = '继续';
         } else {
-          runner.resume();
-          pause.textContent = '暂停';
-          note.textContent = '继续播放双方移动……';
+          draw.resume();
+          pauseBtn.textContent = '暂停';
         }
       });
 
-      replay.addEventListener('click', () => {
-        reset();
-        pause.disabled = false;
-        pause.textContent = '暂停';
-        runner.start();
-      });
-
-      reset();
+      clickable(resetBtn, resetAll);
+      resetAll();
     },
   },
 
-  /* ---------------- 第 5 页 ---------------- */
+  /* ---------------- 第 5 页：渡河之后 ---------------- */
   after: {
     markup: () => `
-      <p class="interaction__label">核心互动 · 两次点击</p>
-      <div class="ask__actions">
-        <button class="btn" data-act="cross4" type="button">看第四次渡河</button>
-        <button class="btn btn--quiet" data-act="next" type="button" disabled>看后续行动</button>
+      <p class="interaction__label">核心互动 · 渡河之后</p>
+      <p class="step-note" data-note>先看第四次渡河，再看后续行动的顺序。</p>
+      <div class="steps">
+        <button class="btn btn--small" type="button" data-act="cross4">播放第四次渡河</button>
+        <button class="btn btn--small" type="button" data-act="next" hidden>展开后续行动</button>
       </div>
       <ol class="timeline" data-timeline>
-        <li class="tl-item" data-step="1">四渡赤水</li>
-        <li class="tl-item" data-step="2">南渡乌江</li>
-        <li class="tl-item" data-step="3">进逼贵阳</li>
-        <li class="tl-item" data-step="4">转向云南</li>
+        <li><button class="tl-item" type="button" data-step="1">四渡赤水</button></li>
+        <li><button class="tl-item" type="button" data-step="2">南渡乌江</button></li>
+        <li><button class="tl-item" type="button" data-step="3">进逼贵阳</button></li>
+        <li><button class="tl-item" type="button" data-step="4">转向云南</button></li>
       </ol>
-      <p class="tl-note" data-tl-note hidden>这是行动顺序，不是等比例路线图。</p>
-      <p class="interaction__note" data-note>先看箭头，再看后续行动的顺序。</p>`,
+      <p class="tl-detail" data-tl-detail hidden></p>
+      <p class="tl-note">这是行动顺序，不是等比例路线图。</p>
+      <div class="controls">
+        <button class="btn btn--small btn--quiet" type="button" data-act="pause" hidden>暂停</button>
+        <button class="btn btn--small btn--quiet" type="button" data-act="reset" hidden>重新播放</button>
+      </div>`,
     bind(pageEl) {
-      const svg = $(pageEl, '.diagram');
-      const cross4 = $(pageEl, '[data-act="cross4"]');
-      const next = $(pageEl, '[data-act="next"]');
-      const items = Array.from(pageEl.querySelectorAll('.tl-item'));
-      const tlNote = $(pageEl, '[data-tl-note]');
-      const note = $(pageEl, '[data-note]');
-
-      const reset = () => {
-        clearOn(svg, ['p5-c4']);
-        items.forEach((i) => i.classList.remove('is-shown'));
-        tlNote.hidden = true;
-        next.disabled = true;
-        next.textContent = '看后续行动';
-        cross4.textContent = '看第四次渡河';
-        note.textContent = '先看箭头，再看后续行动的顺序。';
-        note.classList.remove('is-done');
+      const svg = svgOf(pageEl);
+      const note = $('[data-note]', pageEl);
+      const crossBtn = $('[data-act="cross4"]', pageEl);
+      const nextBtn = $('[data-act="next"]', pageEl);
+      const pauseBtn = $('[data-act="pause"]', pageEl);
+      const resetBtn = $('[data-act="reset"]', pageEl);
+      const items = $$('.tl-item', pageEl);
+      const detail = $('[data-tl-detail]', pageEl);
+      const startEl = $('#p5-start', svg);
+      const endEl = $('#p5-end', svg);
+      const notes = {
+        1: '第四次渡赤水：抓住调动中的时间差。',
+        2: '南渡乌江：把追兵留在北面。',
+        3: '进逼贵阳：让对方不得不回援。',
+        4: '转向云南：从新的方向继续前进。',
       };
 
-      const timeline = new Runner(
-        items.map((it) => ({ delay: 480, run: () => it.classList.add('is-shown') })),
-        () => {
-          tlNote.hidden = false;
-          note.textContent = '渡河之后行动没有停：南渡乌江、进逼贵阳、转向云南。';
+      const draw = new Draw(routeOf(svg, 'p5', 4), {
+        flag: $('#p5-flag', svg),
+        ripple: $('#p5-ripple', svg),
+        ms: 2200,
+        onDone: () => {
+          setHidden(pauseBtn, true);
+          if (endEl) endEl.classList.add('is-ready');
+          setText(note, '第四次渡过赤水河，重新向东。行动没有停在河岸。');
           note.classList.add('is-done');
-        }
+          setHidden(nextBtn, false);
+        },
+      });
+
+      function resetAll() {
+        draw.reset();
+        if (endEl) endEl.classList.remove('is-ready');
+        items.forEach((it) => it.classList.remove('is-shown'));
+        setHidden(nextBtn, true);
+        setHidden(pauseBtn, true);
+        setHidden(detail, true);
+        setHidden(resetBtn, true);
+        crossBtn.disabled = false;
+        nextBtn.disabled = false;
+        note.classList.remove('is-done');
+        setText(note, '先看第四次渡河，再看后续行动的顺序。');
+      }
+
+      function play() {
+        if (draw.on || draw.t > 0) return;
+        crossBtn.disabled = true;
+        setHidden(pauseBtn, reduce());
+        setHidden(resetBtn, false);
+        draw.start();
+        if (reduce()) setHidden(pauseBtn, true);
+      }
+
+      clickable(crossBtn, play);
+      clickable(startEl, play);
+
+      clickable(nextBtn, () => {
+        nextBtn.disabled = true;
+        items.forEach((it, i) => {
+          if (reduce()) it.classList.add('is-shown');
+          else window.setTimeout(() => it.classList.add('is-shown'), i * 260);
+        });
+        setText(note, '渡河之后行动没有停：南渡乌江、进逼贵阳、转向云南。');
+      });
+
+      items.forEach((it) =>
+        clickable(it, () => {
+          if (!it.classList.contains('is-shown')) return;
+          const n = it.dataset.step;
+          setText(detail, notes[n]);
+          setHidden(detail, false);
+          items.forEach((x) => x.classList.toggle('is-active', x === it));
+        })
       );
 
-      cross4.addEventListener('click', () => {
-        reset();
-        setOn(svg, 'p5-c4');
-        note.textContent = '第四次渡过赤水河，重新向东。行动没有停在河岸。';
-        next.disabled = false;
-        cross4.textContent = '重看第四次渡河';
+      clickable(pauseBtn, () => {
+        if (draw.on) {
+          draw.pause();
+          pauseBtn.textContent = '继续';
+        } else {
+          draw.resume();
+          pauseBtn.textContent = '暂停';
+        }
       });
 
-      next.addEventListener('click', () => {
-        items.forEach((i) => i.classList.remove('is-shown'));
-        tlNote.hidden = true;
-        next.textContent = '再看一次后续行动';
-        timeline.start();
-      });
-
-      reset();
+      clickable(resetBtn, resetAll);
     },
   },
 
-  /* ---------------- 第 6 页 ---------------- */
+  /* ---------------- 画面页：放大看细节 ---------------- */
+  plate: {
+    markup: () => `
+      <p class="interaction__label">画面 · 放大看</p>
+      <p class="step-note" data-note>点画面任意位置，可以放大看细节；再点一次回到全图。</p>`,
+    bind(pageEl) {
+      const frame = $('.image-frame--plate', pageEl);
+      const note = $('[data-note]', pageEl);
+      if (!frame) return;
+      frame.setAttribute('aria-pressed', 'false');
+
+      const toggle = () => {
+        const on = frame.classList.toggle('is-zoom');
+        frame.setAttribute('aria-pressed', String(on));
+        setText(
+          note,
+          on
+            ? '放大之后能看清细节：脚下的桥面、背上的行囊、队伍之间的间距。'
+            : '点画面任意位置，可以放大看细节；再点一次回到全图。'
+        );
+      };
+
+      frame.addEventListener('click', toggle);
+      frame.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+          e.preventDefault();
+          toggle();
+        }
+      });
+    },
+  },
+
+  /* ---------------- 第 6 页：看画面里的人 ---------------- */
   answer: {
     markup: () => `
-      <p class="interaction__label">核心互动 · 写下你的回答</p>
-      <div class="ask__form ask__form--stack">
-        <label for="p6-answer">现在，你会怎样回答：为什么要四次渡过同一条河？</label>
-        <textarea id="p6-answer" rows="3" maxlength="200" placeholder="用一两句话写下你的回答……" data-answer-input></textarea>
-        <button class="btn btn--small" data-act="submit" type="button">提交我的回答</button>
+      <p class="interaction__label">核心互动 · 看画面里的人</p>
+      <div class="steps">
+        <button class="btn btn--small" type="button" data-look="road">看看脚下的路</button>
+        <button class="btn btn--small" type="button" data-look="line">看看渡河的队伍</button>
+        <button class="btn btn--small btn--quiet" type="button" data-look="all" hidden>返回全图</button>
       </div>
-      <p class="interaction__note" data-note>提交后，本机的 AI 讲解员会针对你的回答给出不超过100字的回应，不打分。</p>`,
-    bind(pageEl, ctx) {
-      const input = $(pageEl, '[data-answer-input]');
-      const btn = $(pageEl, '[data-act="submit"]');
-      const note = $(pageEl, '[data-note]');
+      <p class="step-text" data-look-note hidden></p>`,
+    bind(pageEl) {
+      const frame = $('.image-frame', pageEl);
+      const note = $('[data-look-note]', pageEl);
+      const allBtn = $('[data-look="all"]', pageEl);
+      const texts = {
+        road:
+          '画面下方：一条由板与浮筒拼成的通道贴着水面延伸，人踩在很窄的桥面上，一步一步往前。',
+        line:
+          '画面中部：队伍排成很长的队列，前后靠得很近，有人伸手扶着前面同伴的肩膀或背包。',
+      };
 
-      btn.addEventListener('click', () => {
-        const text = input.value.trim();
-        if (!text) {
-          note.textContent = '先写一句你的想法，再提交。';
-          input.focus();
-          return;
-        }
-        if (!ctx.aiReady()) {
-          ctx.showPreset(6);
-          note.textContent = 'AI 讲解还没启动，下面是明确标注的参考总结，不是模型生成。';
-          return;
-        }
-        note.textContent = '正在用本机模型回应你的回答……';
-        ctx.askAI(6, text);
-      });
+      function look(which) {
+        if (!frame) return;
+        frame.classList.remove('is-look-road', 'is-look-line');
+        if (which !== 'all') frame.classList.add('is-look-' + which);
+        setHidden(note, which === 'all');
+        setText(note, texts[which] || '');
+        setHidden(allBtn, which === 'all');
+        $$('[data-look]', pageEl).forEach((b) => {
+          if (b.dataset.look !== 'all') b.disabled = b.dataset.look === which;
+        });
+      }
+
+      $$('[data-look]', pageEl).forEach((b) => clickable(b, () => look(b.dataset.look)));
     },
   },
 };
